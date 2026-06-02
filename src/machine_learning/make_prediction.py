@@ -39,10 +39,10 @@ from vietlott.config.products import ProductConfig, get_config, product_config_m
 # Each entry: (display_name, factory(df, cfg) -> model)
 _STRATEGY_DEFS = [
     ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=0.5)),
-    ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=0.5)),
-    ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=0.5)),
-    ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=0.1)),
-    ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=1.0)),
+    ("Long Absence      ", lambda df, cfg: _make(LongAbsenceStrategy, df, cfg, top_n=15)),
+    ("Cold Numbers      ", lambda df, cfg: _make(ColdNumbersStrategy, df, cfg, lookback_days=365, selection_weight=0.7)),
+    ("Exponential Decay ", lambda df, cfg: _make(ExponentialDecayStrategy, df, cfg, half_life_days=90, hot=True, selection_weight=0.8)),
+    ("Pair Frequency    ", lambda df, cfg: _make(PairFrequencyStrategy, df, cfg, lookback_days=365)),
 ]
 
 
@@ -223,10 +223,10 @@ def make_prediction(
 
     _SPECIAL_DEFS = [
         ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=0.5)),
-        ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=0.5)),
-        ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=0.5)),
-        ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=0.1)),
-        ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=1.0)),
+        ("Long Absence      ", lambda df, cfg: _make_special(LongAbsenceStrategy, df, top_n=15)),
+        ("Cold Numbers      ", lambda df, cfg: _make_special(ColdNumbersStrategy, df, lookback_days=365, selection_weight=0.7)),
+        ("Exponential Decay ", lambda df, cfg: _make_special(ExponentialDecayStrategy, df, half_life_days=90, hot=True, selection_weight=0.8)),
+        ("Pair Frequency    ", lambda df, cfg: _make_special(PairFrequencyStrategy, df, lookback_days=365)),
     ]
 
     # Step 3 — predict main numbers
