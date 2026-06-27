@@ -9,6 +9,7 @@ Usage:
     python make_prediction.py --product power_655 --output my_result.txt
 """
 
+import os
 import smtplib
 import sys
 import time
@@ -353,6 +354,36 @@ def make_prediction(
             logger.info(f"Email sent to {_to}")
         except Exception as e:
             logger.error(f"Email failed: {e}")
+
+    # Step 7 — write predictions to DB (power_535 only: draws at 13:00 & 21:00)
+    if product == "power_535":
+        with _timed("Write predictions to DB"):
+            try:
+                import mysql.connector
+
+                now_ict = pendulum.now(tz="Asia/Ho_Chi_Minh")
+                pred_datetime = now_ict.strftime("%Y-%m-%d %H:%M:%S")
+                session = 1 if now_ict.hour < 13 else 2
+                conn = mysql.connector.connect(
+                    host=os.getenv("DB_HOST", "localhost"),
+                    port=int(os.getenv("DB_PORT", 3306)),
+                    user=os.getenv("DB_USER", "root"),
+                    password=os.getenv("DB_PASSWORD", "123456"),
+                    database="vietlott",
+                )
+                cursor = conn.cursor()
+                sql = "INSERT INTO `prediction` (`numbers`, `date`, `session`) VALUES (%s, %s, %s)"
+                for name, main_nums in predictions.items():
+                    special = special_predictions.get(name, [])
+                    # main numbers first, special number(s) last
+                    numbers_str = ",".join(str(n) for n in main_nums + special)
+                    cursor.execute(sql, (numbers_str, pred_datetime, session))
+                conn.commit()
+                logger.info(f"Inserted {len(predictions)} prediction rows into DB")
+                cursor.close()
+                conn.close()
+            except Exception as e:
+                logger.error(f"DB write failed: {e}")
 
     logger.info(f"Total time: {time.perf_counter() - t_total:.2f}s")
 
