@@ -50,3 +50,4 @@ tzdata==2025.2
     # via pendulum
 urllib3==2.5.0
     # via requests
+mysql-connector-python
