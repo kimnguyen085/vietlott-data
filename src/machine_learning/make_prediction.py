@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """
-Generate lottery predictions using the top 5 ML strategies and write result.txt.
+Generate a Vietlott System-7 prediction (Markov Chain) and write result.txt.
+
+A System-7 bet picks 7 main numbers instead of the game's required pick-size,
+covering all C(7, pick_size) combinations in one bet; prize matching rules are unchanged.
 
 Usage:
     python make_prediction.py --product power_655
@@ -13,7 +16,6 @@ import os
 import smtplib
 import sys
 import time
-from collections import Counter
 from contextlib import contextmanager
 from datetime import date
 from email.mime.multipart import MIMEMultipart
@@ -26,31 +28,19 @@ import pendulum
 import polars as pl
 from loguru import logger
 
-from machine_learning.strategies import (
-    ColdNumbersStrategy,
-    ExponentialDecayStrategy,
-    LongAbsenceStrategy,
-    MarkovChainStrategy,
-    PairFrequencyStrategy,
-)
+from machine_learning.strategies import MarkovChainStrategy
 from vietlott.config.map_class import map_class_name
 from vietlott.config.products import ProductConfig, get_config, product_config_map
 
-# Top 5 strategies by backtest ROI (Random excluded — no predictive logic).
-# Each entry: (display_name, factory(df, cfg) -> model)
-_STRATEGY_DEFS = [
-    ("Markov Chain      ", lambda df, cfg: _make(MarkovChainStrategy, df, cfg, lookback_days=365, smoothing=0.5)),
-    ("Long Absence      ", lambda df, cfg: _make(LongAbsenceStrategy, df, cfg, top_n=15)),
-    ("Cold Numbers      ", lambda df, cfg: _make(ColdNumbersStrategy, df, cfg, lookback_days=365, selection_weight=0.7)),
-    ("Exponential Decay ", lambda df, cfg: _make(ExponentialDecayStrategy, df, cfg, half_life_days=90, hot=True, selection_weight=0.8)),
-    ("Pair Frequency    ", lambda df, cfg: _make(PairFrequencyStrategy, df, cfg, lookback_days=365)),
-]
+# System-7: predict 7 main numbers instead of the game's required pick-size,
+# covering all C(7, pick_size) combinations in a single bet. Prize rules unchanged.
+SYSTEM_SIZE = 7
 
 
-def _make(cls, df, cfg: ProductConfig, **kwargs):
-    """Instantiate a strategy with the correct number range from product config."""
+def _make_main(cls, df, cfg: ProductConfig, **kwargs):
+    """Instantiate a strategy to predict SYSTEM_SIZE main numbers (System-7)."""
     model = cls(df, time_predict=1, min_val=cfg.min_value, max_val=cfg.max_value, **kwargs)
-    model.number_predict = cfg.size_output
+    model.number_predict = SYSTEM_SIZE
     return model
 
 
@@ -174,7 +164,7 @@ def make_prediction(
     index_to,
     output: str,
 ) -> None:
-    """Fetch latest data, then predict lottery numbers using the top 5 ML strategies."""
+    """Fetch latest data, then predict a System-7 set of lottery numbers using the Markov Chain strategy."""
     if product not in product_config_map:
         logger.error(f"Unknown product '{product}'. Available: {list(product_config_map.keys())}")
         sys.exit(1)
@@ -186,7 +176,7 @@ def make_prediction(
     t_total = time.perf_counter()
     cfg = get_config(product)
     logger.info(f"product={product}  run_date={run_date}  predict_date={pred_date}")
-    logger.info(f"number range={cfg.min_value}–{cfg.max_value}  pick={cfg.size_output}")
+    logger.info(f"number range={cfg.min_value}-{cfg.max_value}  official pick={cfg.size_output}  system size={SYSTEM_SIZE}")
     logger.info(f"crawl index_from={index_from}  index_to={index_to}")
 
     # Step 1 — fetch
@@ -222,113 +212,45 @@ def make_prediction(
         model.number_predict = cfg.special_count
         return model
 
-    _SPECIAL_DEFS = [
-        ("Markov Chain      ", lambda df, _cfg: _make_special(MarkovChainStrategy, df, lookback_days=365, smoothing=0.5)),
-        ("Long Absence      ", lambda df, cfg: _make_special(LongAbsenceStrategy, df, top_n=15)),
-        ("Cold Numbers      ", lambda df, cfg: _make_special(ColdNumbersStrategy, df, lookback_days=365, selection_weight=0.7)),
-        ("Exponential Decay ", lambda df, cfg: _make_special(ExponentialDecayStrategy, df, half_life_days=90, hot=True, selection_weight=0.8)),
-        ("Pair Frequency    ", lambda df, cfg: _make_special(PairFrequencyStrategy, df, lookback_days=365)),
-    ]
-
-    # Step 3 — predict main numbers
-    predictions: dict[str, list[int]] = {}
-    for i, (name, factory) in enumerate(_STRATEGY_DEFS, 1):
-        label = f"{name.rstrip()} #{i}"
-        with _timed(f"Strategy: {label}"):
-            try:
-                model = factory(df_pd, cfg)
-                predictions[label] = sorted(model.predict(pd.Timestamp(pred_date)))
-            except Exception as e:
-                logger.error(f"{label} failed: {e}")
-                predictions[label] = []
+    # Step 3 — predict main numbers (Markov Chain, System-7)
+    with _timed("Predict main numbers (Markov Chain, System-7)"):
+        try:
+            main_model = _make_main(MarkovChainStrategy, df_pd, cfg, lookback_days=365, smoothing=0.5)
+            main_numbers = sorted(main_model.predict(pd.Timestamp(pred_date)))
+        except Exception as e:
+            logger.error(f"Markov Chain main prediction failed: {e}")
+            main_numbers = []
 
     # Step 3b — predict special number (if applicable)
-    special_predictions: dict[str, list[int]] = {}
+    special_numbers: list[int] = []
     if has_special and df_special is not None:
-        with _timed("Predict special number"):
-            for i, (name, factory) in enumerate(_SPECIAL_DEFS, 1):
-                label = f"{name.rstrip()} #{i}"
-                try:
-                    model = factory(df_special, cfg)
-                    special_predictions[label] = sorted(model.predict(pd.Timestamp(pred_date)))
-                except Exception as e:
-                    logger.error(f"Special {label} failed: {e}")
-                    special_predictions[label] = []
+        with _timed("Predict special number (Markov Chain)"):
+            try:
+                special_model = _make_special(MarkovChainStrategy, df_special, lookback_days=365, smoothing=0.5)
+                special_numbers = sorted(special_model.predict(pd.Timestamp(pred_date)))
+            except Exception as e:
+                logger.error(f"Markov Chain special prediction failed: {e}")
+                special_numbers = []
 
-    # Step 4 — consensus
-    with _timed("Compute consensus"):
-        votes: Counter = Counter()
-        for nums in predictions.values():
-            votes.update(nums)
-        consensus = sorted(
-            [num for num, _ in sorted(votes.most_common(), key=lambda x: (-x[1], x[0]))[:cfg.size_output]]
-        )
-
-        special_votes: Counter = Counter()
-        special_consensus: list[int] = []
-        if has_special and special_predictions:
-            for nums in special_predictions.values():
-                special_votes.update(nums)
-            special_consensus = sorted(
-                [num for num, _ in sorted(special_votes.most_common(), key=lambda x: (-x[1], x[0]))[:cfg.special_count]]
-            )
-
-    # Step 5 — write output
+    # Step 4 — write output
     with _timed(f"Write result to {output}"):
         sep = "=" * 52
         thin = "-" * 52
 
         lines = [
             sep,
-            f"  Vietlott Prediction — {product.upper()}",
+            f"  Vietlott Prediction — {product.upper()}  (System-7 · Markov Chain)",
             f"  Predict date : {pred_date}",
             f"  Generated at : {generated_at} (ICT)",
             sep,
             "",
-            "Individual Strategy Predictions",
+            "System-7 Prediction",
             thin,
-        ]
-
-        for name, nums in predictions.items():
-            special_part = f"  |  Special: {_format_numbers(special_predictions.get(name, []))}" if has_special else ""
-            lines.append(f"{name}: {_format_numbers(nums)}{special_part}")
-
-        lines += [
-            "",
-            sep,
-            "Consensus  (top-voted numbers across all strategies)",
-            thin,
+            f"  Main ({SYSTEM_SIZE}): {_format_numbers(main_numbers)}",
         ]
 
         if has_special:
-            lines.append(f"  Main   : {_format_numbers(consensus)}")
-            lines.append(f"  Special: {_format_numbers(special_consensus)}  (range {cfg.special_min_value}–{cfg.special_max_value})")
-        else:
-            lines.append(f"  {_format_numbers(consensus)}")
-
-        lines += [
-            "",
-            "Number vote breakdown (main)",
-            thin,
-        ]
-
-        max_votes = max(votes.values(), default=1)
-        for num in sorted(votes.keys()):
-            v = votes[num]
-            bar = "#" * v + "." * (max_votes - v)
-            lines.append(f"  {num:2d}  [{bar}]  {v}/{len(_STRATEGY_DEFS)}")
-
-        if has_special and special_votes:
-            lines += [
-                "",
-                "Number vote breakdown (special)",
-                thin,
-            ]
-            max_sv = max(special_votes.values(), default=1)
-            for num in sorted(special_votes.keys()):
-                v = special_votes[num]
-                bar = "#" * v + "." * (max_sv - v)
-                lines.append(f"  {num:2d}  [{bar}]  {v}/{len(_SPECIAL_DEFS)}")
+            lines.append(f"  Special : {_format_numbers(special_numbers)}  (range {cfg.special_min_value}–{cfg.special_max_value})")
 
         lines += [
             "",
@@ -343,7 +265,7 @@ def make_prediction(
 
     logger.info(f"Done. Result written to {output_path.absolute()}")
 
-    # Step 6 — email
+    # Step 5 — email
     _smtp_user = "kimnguyenvn085@gmail.com"
     _smtp_password = "dflk ysxq nkjj alck"
     _to = "kimnguyen085@gmail.com"
@@ -355,9 +277,9 @@ def make_prediction(
         except Exception as e:
             logger.error(f"Email failed: {e}")
 
-    # Step 7 — write predictions to DB (power_535 only: draws at 13:00 & 21:00)
+    # Step 6 — write prediction to DB (power_535 only: draws at 13:00 & 21:00)
     if product == "power_535":
-        with _timed("Write predictions to DB"):
+        with _timed("Write prediction to DB"):
             try:
                 import mysql.connector
 
@@ -373,13 +295,11 @@ def make_prediction(
                 )
                 cursor = conn.cursor()
                 sql = "INSERT INTO `prediction` (`numbers`, `date`, `session`) VALUES (%s, %s, %s)"
-                for name, main_nums in predictions.items():
-                    special = special_predictions.get(name, [])
-                    # main numbers first, special number(s) last
-                    numbers_str = ",".join(str(n) for n in main_nums + special)
-                    cursor.execute(sql, (numbers_str, pred_datetime, session))
+                # main numbers first, special number(s) last
+                numbers_str = ",".join(str(n) for n in main_numbers + special_numbers)
+                cursor.execute(sql, (numbers_str, pred_datetime, session))
                 conn.commit()
-                logger.info(f"Inserted {len(predictions)} prediction rows into DB")
+                logger.info("Inserted 1 System-7 prediction row into DB")
                 cursor.close()
                 conn.close()
             except Exception as e:
